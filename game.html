@@ -161,6 +161,9 @@
   .room-nav-btn.active { background: var(--gold); color: var(--midnight); border-color: var(--gold); }
   .amenities-panel {
     right: 22px; bottom: 96px; width: 220px; display: none;
+    position: fixed;
+    z-index: 60;
+    pointer-events: auto;
   }
   .amenities-panel.show { display: block; }
   .amenities-grid {
@@ -178,7 +181,11 @@
   .mini-game-hud {
     left: 50%; top: 24px; transform: translateX(-50%); width: 320px;
     display: none; text-align: center;
+    z-index: 40;
+    pointer-events: auto;
   }
+  .mini-game-hud.hud-right { left: auto; right: 22px; transform: none; }
+  .mini-game-hud.hud-left  { left: 22px; right: auto; transform: none; }
   .mini-game-hud.show { display: block; }
   .mini-game-info { font-size: 11px; color: var(--cream-warm); margin-bottom: 8px; line-height: 1.5; }
   .mini-game-score {
@@ -630,6 +637,7 @@
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/objects/Water.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/environments/RoomEnvironment.js"></script>
   <!-- Post-processing scripts removed — demo uses plain WebGLRenderer only (no bloom/FXAA/composer flicker). -->
 
@@ -960,6 +968,7 @@
     activeActivity: null,
     swimMode: false,
     swimPhase: 0,
+    poolRitual: null,
     tennis: null,
     gymTimer: 0,
     freeMouse: false,
@@ -1154,6 +1163,78 @@
     return tex;
   }
 
+  function makeCeramicTileTexture(baseHex, groutHex, tileCount = 12){
+    const S = 1024;
+    const c = document.createElement('canvas');
+    c.width = c.height = S;
+    const ctx = c.getContext('2d');
+    const baseStr = '#' + baseHex.toString(16).padStart(6, '0');
+    const groutStr = '#' + groutHex.toString(16).padStart(6, '0');
+    // grout base
+    ctx.fillStyle = groutStr;
+    ctx.fillRect(0, 0, S, S);
+    const cell = S / tileCount;
+    // tiles with subtle per-tile variation + gentle highlight
+    for (let y = 0; y < tileCount; y++) {
+      for (let x = 0; x < tileCount; x++) {
+        const px = x * cell, py = y * cell;
+        const v = (Math.random() - 0.5) * 14;
+        const r = Math.max(0, Math.min(255, ((baseHex >> 16) & 255) + v));
+        const g = Math.max(0, Math.min(255, ((baseHex >> 8) & 255) + v));
+        const b = Math.max(0, Math.min(255, (baseHex & 255) + v));
+        ctx.fillStyle = `rgb(${r|0},${g|0},${b|0})`;
+        ctx.fillRect(px + 3, py + 3, cell - 6, cell - 6);
+        const grad = ctx.createLinearGradient(px, py, px + cell, py + cell);
+        grad.addColorStop(0, 'rgba(255,255,255,0.10)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(px + 3, py + 3, cell - 6, cell - 6);
+      }
+    }
+    // faint surface speckle
+    for (let i = 0; i < 2800; i++) {
+      const a = Math.random() * 0.06;
+      ctx.fillStyle = `rgba(255,255,255,${a})`;
+      ctx.fillRect(Math.random() * S, Math.random() * S, 1, 1);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 1);
+    tex.encoding = THREE.sRGBEncoding;
+    enhanceTexture(tex);
+    return tex;
+  }
+
+  function makeMosaicTexture(paletteHex, groutHex, tileCount = 24){
+    const S = 1024;
+    const c = document.createElement('canvas');
+    c.width = c.height = S;
+    const ctx = c.getContext('2d');
+    const groutStr = '#' + groutHex.toString(16).padStart(6, '0');
+    ctx.fillStyle = groutStr;
+    ctx.fillRect(0, 0, S, S);
+    const cell = S / tileCount;
+    for (let y = 0; y < tileCount; y++) {
+      for (let x = 0; x < tileCount; x++) {
+        const px = x * cell, py = y * cell;
+        const hex = paletteHex[(x + y * 7) % paletteHex.length];
+        ctx.fillStyle = '#' + hex.toString(16).padStart(6, '0');
+        ctx.fillRect(px + 2, py + 2, cell - 4, cell - 4);
+      }
+    }
+    // subtle shine speckle
+    for (let i = 0; i < 2000; i++) {
+      ctx.fillStyle = `rgba(255,255,255,${Math.random() * 0.05})`;
+      ctx.fillRect(Math.random() * S, Math.random() * S, 1, 1);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 1);
+    tex.encoding = THREE.sRGBEncoding;
+    enhanceTexture(tex);
+    return tex;
+  }
+
   function makeWoodTexture(baseHex, darkHex, scale = 1){
     const S = 1024;
     const c = document.createElement('canvas');
@@ -1248,6 +1329,49 @@
     const tex = new THREE.CanvasTexture(c);
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     tex.repeat.set(2, 2);
+    tex.encoding = THREE.sRGBEncoding;
+    enhanceTexture(tex);
+    return tex;
+  }
+
+  function makeGrassTexture(baseHex){
+    // Softer than "fabric" so the lawn doesn't shimmer into blocky color patches.
+    const S = 512;
+    const c = document.createElement('canvas');
+    c.width = c.height = S;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#' + baseHex.toString(16).padStart(6, '0');
+    ctx.fillRect(0, 0, S, S);
+    // Broad, smooth blotches
+    for (let i = 0; i < 1400; i++) {
+      const x = Math.random() * S;
+      const y = Math.random() * S;
+      const r = 6 + Math.random() * 26;
+      const a = 0.02 + Math.random() * 0.06;
+      ctx.fillStyle = `rgba(0,0,0,${a})`;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (let i = 0; i < 1100; i++) {
+      const x = Math.random() * S;
+      const y = Math.random() * S;
+      const r = 6 + Math.random() * 24;
+      const a = 0.015 + Math.random() * 0.05;
+      ctx.fillStyle = `rgba(255,255,255,${a})`;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Fine speckle
+    for (let i = 0; i < 7000; i++) {
+      const a = Math.random() * 0.035;
+      ctx.fillStyle = `rgba(0,0,0,${a})`;
+      ctx.fillRect(Math.random() * S, Math.random() * S, 1, 1);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 6);
     tex.encoding = THREE.sRGBEncoding;
     enhanceTexture(tex);
     return tex;
@@ -1414,12 +1538,14 @@
   const gardenGroup = new THREE.Group();
   scene.add(gardenGroup);
 
-  const lawnTex = makeFabricTexture(0x4A7A4D);
-  lawnTex.repeat.set(20, 20);
+  const lawnTex = makeGrassTexture(0x4A7A4D);
+  lawnTex.repeat.set(12, 12);
   const lawnGeo = new THREE.CircleGeometry(45, 64);
   const lawnMat = new THREE.MeshStandardMaterial({ map: lawnTex, color: 0x5C8C5D, roughness: 0.95 });
   const lawn = new THREE.Mesh(lawnGeo, lawnMat);
   lawn.rotation.x = -Math.PI / 2;
+  // Nudge lawn slightly below amenity surfaces to avoid z-fighting flicker at overlaps.
+  lawn.position.y = -0.04;
   lawn.receiveShadow = true;
   gardenGroup.add(lawn);
 
@@ -1429,7 +1555,8 @@
   const pathMat = new THREE.MeshStandardMaterial({ map: pathTex, color: 0xE0D5C0, roughness: 0.8 });
   const path = new THREE.Mesh(pathGeo, pathMat);
   path.rotation.x = -Math.PI / 2;
-  path.position.y = 0.02;
+  // Keep a clear separation from the lawn to avoid z-fighting shimmer.
+  path.position.y = 0.03;
   path.receiveShadow = true;
   gardenGroup.add(path);
 
@@ -1437,7 +1564,8 @@
   const fountainPadGeo = new THREE.CylinderGeometry(8, 8, 0.4, 32);
   const fountainPadMat = new THREE.MeshStandardMaterial({ map: pathTex, color: 0xC9B896, roughness: 0.7 });
   const fountainPad = new THREE.Mesh(fountainPadGeo, fountainPadMat);
-  fountainPad.position.y = 0.2;
+  // Lift a touch so the pad bottom doesn't fight the path ring.
+  fountainPad.position.y = 0.22;
   fountainPad.receiveShadow = true;
   gardenGroup.add(fountainPad);
 
@@ -1789,22 +1917,15 @@
     footR.position.x = 0.13;
     personAvatar.add(footR);
 
-    // Arms as simple cylinders + hands
+    // Arms as simple cylinders (remove the extra side "hand bits" for a cleaner avatar silhouette)
     const armGeom = new THREE.CylinderGeometry(0.075, 0.075, 0.52, 12);
-    const handGeom = new THREE.CylinderGeometry(0.085, 0.085, 0.10, 12);
     const armL = new THREE.Mesh(armGeom, skin);
     armL.rotation.z = Math.PI / 2;
     armL.position.set(-0.40, 0.92, 0.02);
     personAvatar.add(armL);
-    const handL = new THREE.Mesh(handGeom, skin);
-    handL.position.set(-0.66, 0.92, 0.02);
-    personAvatar.add(handL);
     const armR = armL.clone();
     armR.position.x = 0.40;
     personAvatar.add(armR);
-    const handR = handL.clone();
-    handR.position.x = 0.66;
-    personAvatar.add(handR);
 
     // Tennis racket — child of right arm; invisible hit volume on torso for reliable hits
     const racket = new THREE.Group();
@@ -1872,7 +1993,16 @@
     personAvatar.userData = {
       armL, armR, legL: legL, legR: legR, head, hairCap: hair, racket, club, racketHit,
       racketHitMat: hitWire,
-      groundOffset
+      groundOffset,
+      groundShadow: shadow,
+      poolMaterials: {
+        torso: torsoMat,
+        pants: pantsMat,
+        streetTorso: 0x1e88e5,
+        streetPants: 0x222222,
+        swimTorso: 0x26c6da,
+        swimPants: 0x01579b
+      }
     };
     personAvatar.traverse(o => { if (o.isMesh && !o.userData.isTennisHitbox) { o.castShadow = true; o.receiveShadow = false; } });
   }
@@ -1887,7 +2017,7 @@
 
   const AMENITIES = {
     gym:    { id: 'gym',    label: 'Sky Gym',           emoji: 'GYM',    desc: 'Cardio · weights · stretching', outdoor: false },
-    pool:   { id: 'pool',   label: 'Infinity Pool',     emoji: 'POOL',   desc: 'Sky-deck pool with loungers',   outdoor: true },
+    pool:   { id: 'pool',   label: 'Indoor Pool',       emoji: 'POOL',   desc: 'Glass hall · lap pool · warm lights', outdoor: false },
     tennis: { id: 'tennis', label: 'Tennis Court',      emoji: 'TENNIS', desc: 'Hard court · pro net',          outdoor: true },
     beach:  { id: 'beach',  label: 'Beach Cove',        emoji: 'BEACH',  desc: 'Soft sand · swimmable sea',     outdoor: true },
     golf:   { id: 'golf',   label: 'Golf Course',       emoji: 'GOLF',   desc: 'Putting green · 1 hole challenge', outdoor: true },
@@ -2050,224 +2180,685 @@
   }
 
   function buildPool() {
-    // Infinity pool: horseshoe water wrapping a center deck island (matches ref).
+    // Indoor pool facility: lap pool + jacuzzi + steam room.
     const g = new THREE.Group();
-    const W = 30, D = 22, H = 6.5;
-    const poolDepth = 1.4;
-    const surfaceY = -0.05;
+    // Smaller, cozier pool hall (still enough for laps).
+    const W = 52, D = 30, H = 6.4;
+    // Slightly shorter pool so lengths don't take too long.
+    const poolW = 34, poolD = 11.2, poolDepth = 1.65;
+    // Water surface height. Keep it close to deck top so it's obvious.
+    const surfaceY = 0.01;
 
-    // Tile deck (outer ring)
-    const deckTex = makeMarbleTexture(0xEFE9DD, 0xCFC4B0, 3);
-    deckTex.repeat.set(6, 4);
-    const deckMat = new THREE.MeshStandardMaterial({ map: deckTex, color: 0xEFE9DD, roughness: 0.55, metalness: 0.05 });
-    const deck = new THREE.Mesh(new THREE.CylinderGeometry(16.5, 16.5, 0.22, 48), deckMat);
-    deck.position.y = -0.11;
-    deck.receiveShadow = true;
-    g.add(deck);
+    const deckTex = makeMarbleTexture(0xF7F6F3, 0xD6D1C6, 3);
+    deckTex.repeat.set(5, 3);
+    const tileMat = new THREE.MeshStandardMaterial({ map: deckTex, color: 0xF7F6F3, roughness: 0.7, metalness: 0.02 });
 
-    // Horseshoe pool geometry (U-shape in local XZ, open to +Z)
-    const outerR = 12.4;
-    const innerR = 7.2;
-    const lip = 0.45;
-
-    function horseshoeShape(rOuter, rInner) {
-      const s = new THREE.Shape();
-      // Outer U
-      const a0 = Math.PI * 0.06;
-      const a1 = Math.PI - a0;
-      s.absarc(0, 0, rOuter, a0, a1, false);
-      // Down left side to open end
-      s.lineTo(-rOuter * Math.cos(a0), rOuter * Math.sin(a0));
-      // Inner U (hole boundary, reversed)
-      const h = new THREE.Path();
-      h.absarc(0, 0, rInner, a1, a0, true);
-      h.lineTo(rInner * Math.cos(a0), rInner * Math.sin(a0));
-      s.holes.push(h);
-      return s;
+    // Deck as strips around the pool opening (avoid covering the water).
+    const deckT = 0.22;
+    const deckY = -deckT / 2;
+    function deckStrip(w, d, x, z) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, deckT, d), tileMat);
+      m.position.set(x, deckY, z);
+      m.receiveShadow = true;
+      g.add(m);
+      return m;
     }
 
-    // Basin floor for the horseshoe
-    const basinMat = new THREE.MeshStandardMaterial({ color: 0xCFE5EC, roughness: 0.35, metalness: 0.03, side: THREE.DoubleSide });
-    const basinShape = horseshoeShape(outerR - lip, innerR + lip);
-    const basinGeo = new THREE.ShapeGeometry(basinShape, 48);
-    const basinFloor = new THREE.Mesh(basinGeo, basinMat);
+    // Walls + ceiling — make two walls glass for a spa vibe.
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0xE7E3DA, roughness: 0.92, metalness: 0.0 });
+    const ceilingMat = new THREE.MeshStandardMaterial({ color: 0xF5F2EC, roughness: 0.98, metalness: 0.0 });
+    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(W, 0.12, D), ceilingMat);
+    ceiling.position.y = H;
+    g.add(ceiling);
+    // Back + left are solid; front + right are frosted glass above a solid half-wall
+    // to avoid odd sky-color strips near the floor.
+    const wallT = 0.22;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(W, H, wallT), wallMat);
+    back.position.set(0, H / 2, -D / 2);
+    g.add(back);
+    const left = new THREE.Mesh(new THREE.BoxGeometry(wallT, H, D), wallMat);
+    left.position.set(-W / 2, H / 2, 0);
+    g.add(left);
+    const baseH = 1.35;
+    const baseFront = new THREE.Mesh(new THREE.BoxGeometry(W, baseH, wallT), wallMat);
+    baseFront.position.set(0, baseH / 2, D / 2);
+    g.add(baseFront);
+    const baseRight = new THREE.Mesh(new THREE.BoxGeometry(wallT, baseH, D), wallMat);
+    baseRight.position.set(W / 2, baseH / 2, 0);
+    g.add(baseRight);
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0xE7F1F4, transparent: true, opacity: 0.28, roughness: 0.18, metalness: 0.0, side: THREE.DoubleSide });
+    const gh = H - baseH;
+    const poolFrontGlass = new THREE.Mesh(new THREE.PlaneGeometry(W, gh), glassMat);
+    poolFrontGlass.position.set(0, baseH + gh / 2, D / 2 - 0.02);
+    poolFrontGlass.rotation.y = Math.PI;
+    g.add(poolFrontGlass);
+    const rightGlass = new THREE.Mesh(new THREE.PlaneGeometry(D, gh), glassMat);
+    rightGlass.position.set(W / 2 - 0.02, baseH + gh / 2, 0);
+    rightGlass.rotation.y = -Math.PI / 2;
+    g.add(rightGlass);
+
+    // Soft skylight panels (fake)
+    const skyMat = new THREE.MeshStandardMaterial({ color: 0xFFF3D8, emissive: 0xFFE3B0, emissiveIntensity: 0.65, roughness: 0.45 });
+    for (let i = -1; i <= 1; i++) {
+      const p = new THREE.Mesh(new THREE.PlaneGeometry(W - 2.0, 1.6), skyMat);
+      p.rotation.x = Math.PI / 2;
+      p.position.set(0, H - 0.05, i * 4.0);
+      g.add(p);
+    }
+
+    // Lap pool basin — blue ceramic tiles.
+    const ceramicTex = makeCeramicTileTexture(0x2A86C7, 0xEAF2F5, 14);
+    ceramicTex.repeat.set(4.0, 2.2);
+    const basinMat = new THREE.MeshStandardMaterial({ map: ceramicTex, color: 0xFFFFFF, roughness: 0.55, metalness: 0.02, side: THREE.DoubleSide });
+    const basinFloor = new THREE.Mesh(new THREE.PlaneGeometry(poolW, poolD), basinMat);
     basinFloor.rotation.x = -Math.PI / 2;
-    basinFloor.position.y = -poolDepth + 0.01;
+    // Center the lap pool so it's immediately visible from the entry spawn.
+    const poolCX = 0.0, poolCZ = -3.8;
+    basinFloor.position.set(poolCX, -poolDepth + 0.01, poolCZ);
     g.add(basinFloor);
 
-    // Translucent water surface (r128-safe: avoid MeshPhysicalMaterial thickness/transmission)
-    const waterMatPool = new THREE.MeshStandardMaterial({
-      color: 0x2FA7C8,
-      transparent: true,
-      opacity: 0.78,
-      roughness: 0.06,
-      metalness: 0.0,
-      emissive: 0x0A2C3A,
-      emissiveIntensity: 0.22
-    });
-    const waterShape = horseshoeShape(outerR - 0.25, innerR + 0.25);
-    // Center island hole inside the horseshoe (rounded triangle-ish)
-    const islandHole = new THREE.Path();
-    islandHole.moveTo(0, -6.1);
-    islandHole.quadraticCurveTo(2.6, -4.6, 3.0, -2.0);
-    islandHole.quadraticCurveTo(0, 0.8, -3.0, -2.0);
-    islandHole.quadraticCurveTo(-2.6, -4.6, 0, -6.1);
-    waterShape.holes.push(islandHole);
-    const water = new THREE.Mesh(new THREE.ShapeGeometry(waterShape, 64), waterMatPool);
-    water.rotation.x = -Math.PI / 2;
-    water.position.y = surfaceY;
-    // Simple ripple texture to make water read as "water" (cheap, no post-processing).
-    try {
-      const c = document.createElement('canvas');
-      c.width = 128; c.height = 128;
-      const ctx = c.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#2fa7c8';
-        ctx.fillRect(0, 0, c.width, c.height);
-        // Light ripple arcs
-        ctx.globalAlpha = 0.22;
-        ctx.strokeStyle = '#bdf1ff';
-        for (let i = 0; i < 34; i++) {
-          const x = Math.random() * c.width;
-          const y = Math.random() * c.height;
-          const r = 6 + Math.random() * 22;
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        const tex = new THREE.CanvasTexture(c);
-        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-        tex.repeat.set(6, 4);
-        water.material.map = tex;
-        water.material.map.offset.set(0, 0);
-        water.material.needsUpdate = true;
-      }
-    } catch (e) {}
-    g.add(water);
-    g.userData.water = water;
-
-    // Pool edge tile (rim around water)
-    const edgeMat = new THREE.MeshStandardMaterial({ color: 0xF3EDDF, roughness: 0.55, metalness: 0.05 });
-    const rim = new THREE.Mesh(
-      new THREE.ShapeGeometry(horseshoeShape(outerR + 0.55, innerR - 0.55), 48),
-      edgeMat
-    );
-    rim.rotation.x = -Math.PI / 2;
-    rim.position.y = 0.02;
-    g.add(rim);
-
-    // Center deck island + wooden bridge (matches ref)
-    const woodTex = makeWoodTexture(0xB98555, 0x6E472A, 7);
-    woodTex.repeat.set(4, 2);
-    const woodMat = new THREE.MeshStandardMaterial({ map: woodTex, color: 0xB98555, roughness: 0.75, metalness: 0.03 });
-    const island = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.15, 0.22, 36), woodMat);
-    island.position.set(0, -0.11, -3.2);
-    island.receiveShadow = true;
-    g.add(island);
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.18, 9.2), woodMat);
-    bridge.position.set(0, -0.09, 2.2);
-    bridge.receiveShadow = true;
-    g.add(bridge);
-
-    // Pool ladder at one corner
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0xC9CDD3, roughness: 0.3, metalness: 0.85 });
-    for (const dz of [-0.18, 0.18]) {
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.6, 10), metalMat);
-      rail.position.set(outerR - 1.1, 0.4, 1.2 + dz);
-      g.add(rail);
+    // Deck strips around pool opening (leave a hole for the pool + rim).
+    // Pool is offset in Z, so compute front/back spaces separately (prevents uncovered "orange" gaps).
+    const holeW = poolW + 3.0;
+    const holeD = poolD + 3.0;
+    const sideW  = Math.max(1.0, (W - holeW) / 2);
+    const frontSpace = Math.max(1.0, (D / 2) - (poolCZ + holeD / 2));
+    const backSpace  = Math.max(1.0, (poolCZ - holeD / 2) - (-D / 2));
+    const zFront = poolCZ + holeD / 2 + frontSpace / 2;
+    const zBack  = poolCZ - holeD / 2 - backSpace / 2;
+    // Front/back strips (full width)
+    deckStrip(W, frontSpace, 0, zFront);
+    deckStrip(W, backSpace,  0, zBack);
+    // Left/right strips (span the hole depth)
+    deckStrip(sideW, holeD, -(holeW / 2 + sideW / 2), poolCZ);
+    deckStrip(sideW, holeD,  (holeW / 2 + sideW / 2), poolCZ);
+    // Corner fills (left/right at the far front/back)
+    const cornerX = holeW / 2 + sideW / 2;
+    deckStrip(sideW, frontSpace, -cornerX, zFront);
+    deckStrip(sideW, frontSpace,  cornerX, zFront);
+    deckStrip(sideW, backSpace,  -cornerX, zBack);
+    deckStrip(sideW, backSpace,   cornerX, zBack);
+    function basinWall(w, h, x, z, ry) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), basinMat);
+      m.position.set(x, -h / 2 + 0.01, z);
+      m.rotation.y = ry;
+      g.add(m);
     }
-    for (let r = 0; r < 3; r++) {
-      const rung = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.42, 8), metalMat);
-      rung.rotation.z = Math.PI / 2;
-      rung.position.set(outerR - 1.1, -r * 0.4, 1.2);
-      g.add(rung);
-    }
+    basinWall(poolW, poolDepth, poolCX, poolCZ - poolD / 2, 0);
+    basinWall(poolW, poolDepth, poolCX, poolCZ + poolD / 2, Math.PI);
+    basinWall(poolD, poolDepth, poolCX - poolW / 2, poolCZ, Math.PI / 2);
+    basinWall(poolD, poolDepth, poolCX + poolW / 2, poolCZ, -Math.PI / 2);
 
-    // Glass walls (4 sides) (r128-safe: keep it simple/cheap)
-    const glassMat = new THREE.MeshStandardMaterial({
-      color: 0xBFDDEB,
-      transparent: true,
-      opacity: 0.22,
-      roughness: 0.08,
-      metalness: 0.0
-    });
-    function glassWall(w, h, x, z, ry) {
-      const wall = new THREE.Mesh(new THREE.PlaneGeometry(w, h), glassMat);
-      wall.position.set(x, h / 2, z);
-      wall.rotation.y = ry;
-      wall.material.side = THREE.DoubleSide;
-      g.add(wall);
+    // Lane lines for readability
+    const laneMat = new THREE.MeshStandardMaterial({ color: 0xB00020, roughness: 0.7, metalness: 0.0 });
+    for (let i = 1; i <= 3; i++) {
+      const z = poolCZ - poolD / 2 + (i * poolD / 4);
+      const lane = new THREE.Mesh(new THREE.BoxGeometry(poolW - 0.8, 0.02, 0.22), laneMat);
+      lane.position.set(poolCX, -poolDepth + 0.03, z);
+      g.add(lane);
     }
-    glassWall(W, H, 0, -D / 2, 0);
-    glassWall(W, H,  0, D / 2, Math.PI);
-    glassWall(D, H, -W / 2, 0, Math.PI / 2);
-    glassWall(D, H,  W / 2, 0, -Math.PI / 2);
-
-    // Steel frame columns at the four corners
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.18, H, 0.18), metalMat);
-        post.position.set(sx * (W / 2 - 0.1), H / 2, sz * (D / 2 - 0.1));
-        g.add(post);
-      }
-    }
-
-    // Roof beams + light skylights
-    const beamMat = new THREE.MeshStandardMaterial({ color: 0xE6E2D6, roughness: 0.55, metalness: 0.06 });
-    for (let i = -2; i <= 2; i++) {
-      const beam = new THREE.Mesh(new THREE.BoxGeometry(W - 0.4, 0.18, 0.3), beamMat);
-      beam.position.set(0, H - 0.2, i * (D / 5));
-      g.add(beam);
-    }
-    // Frosted skylight panels
-    const skyMat = new THREE.MeshStandardMaterial({ color: 0xFFF3D8, emissive: 0xFFE3B0, emissiveIntensity: 0.55, roughness: 0.4 });
-    for (let i = -1; i <= 1; i++) {
-      const panel = new THREE.Mesh(new THREE.PlaneGeometry(W - 1.2, 1.6), skyMat);
-      panel.rotation.x = Math.PI / 2;
-      panel.position.set(0, H - 0.05, i * 5.2);
-      g.add(panel);
-    }
-
-    // Warm interior point lights
-    const ptA = new THREE.PointLight(0xFFD89A, 0.55, 18);
-    ptA.position.set(-7, H - 1.0, 0); g.add(ptA);
-    const ptB = new THREE.PointLight(0xFFD89A, 0.55, 18);
-    ptB.position.set(7, H - 1.0, 0); g.add(ptB);
-
-    // Lounge chairs along the long side of the pool
-    function lounger(x, z) {
+    // Lane ropes (luxury pool detail)
+    const ropeMat = new THREE.MeshStandardMaterial({ color: 0xC0182B, roughness: 0.55, metalness: 0.03 });
+    function addLaneRope(z) {
       const grp = new THREE.Group();
-      const cushion = new THREE.MeshStandardMaterial({ color: 0xF6EDDB, roughness: 0.85 });
-      const fr = new THREE.MeshStandardMaterial({ color: 0xC9CDD3, roughness: 0.45, metalness: 0.6 });
-      const seat = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.1, 1.9), cushion);
-      seat.position.y = 0.4; grp.add(seat);
-      const back = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.6, 0.12), cushion);
-      back.position.set(0, 0.7, -0.85); back.rotation.x = -0.18; grp.add(back);
-      for (const dx of [-0.3, 0.3]) {
-        const l = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.36, 0.05), fr);
-        l.position.set(dx, 0.18, -0.85); grp.add(l);
-        const l2 = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.36, 0.05), fr);
-        l2.position.set(dx, 0.18, 0.85); grp.add(l2);
+      const beadGeo = new THREE.SphereGeometry(0.07, 10, 8);
+      const n = Math.floor((poolW - 1.6) / 0.55);
+      for (let i = 0; i <= n; i++) {
+        const t = i / Math.max(1, n);
+        const x = poolCX - (poolW / 2 - 0.8) + t * (poolW - 1.6);
+        const bead = new THREE.Mesh(beadGeo, ropeMat);
+        bead.position.set(x, surfaceY + 0.02, z);
+        bead.renderOrder = 10;
+        grp.add(bead);
       }
-      grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
-      grp.position.set(x, 0, z);
+      g.add(grp);
       return grp;
     }
-    for (let i = 0; i < 10; i++) {
-      const a = (i / 10) * Math.PI;
-      const x = Math.cos(a) * (outerR + 2.8);
-      const z = -Math.sin(a) * (outerR + 2.8) - 2.0;
-      const ch = lounger(x, z);
-      ch.rotation.y = Math.atan2(x, z);
-      g.add(ch);
+    addLaneRope(poolCZ - poolD * 0.17);
+    addLaneRope(poolCZ);
+    addLaneRope(poolCZ + poolD * 0.17);
+    // Lane end markers
+    const markerMat = new THREE.MeshStandardMaterial({ color: 0x8E0017, roughness: 0.65, metalness: 0.02 });
+    for (let i = 1; i <= 3; i++) {
+      const z = poolCZ - poolD / 2 + (i * poolD / 4);
+      for (const x of [-poolW/2 + 3.2, 0, poolW/2 - 3.2]) {
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.02, 16), markerMat);
+        m.rotation.x = Math.PI / 2;
+        m.position.set(poolCX + x, -poolDepth + 0.031, z);
+        g.add(m);
+      }
     }
 
-    // Walking bounds: the entire interior deck minus the pool basin (handled
-    // by clampWalkPos — the swim zone is the pool itself).
-    g.userData.bounds = { minX: -W / 2 + 0.6, maxX: W / 2 - 0.6, minZ: -D / 2 + 0.6, maxZ: D / 2 - 0.6 };
-    g.userData.spawn = { x: 0, z: D / 2 - 1.6 };
-    // Horseshoe swim zone (legacy supported by isInPoolWater)
-    g.userData.poolZone = { type: 'horseshoe', innerR: innerR + 0.35, outerR: outerR - 0.35, surfaceY: surfaceY, depth: poolDepth };
+    // Pool ladders (entry/exit)
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xC9D2D8, roughness: 0.25, metalness: 0.85 });
+    function addLadder(x, z, facing) {
+      const grp = new THREE.Group();
+      grp.position.set(x, 0, z);
+      grp.rotation.y = facing;
+      // two rails
+      for (const dx of [-0.35, 0.35]) {
+        const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.25, 12), railMat);
+        rail.position.set(dx, 0.62, 0.0);
+        rail.castShadow = true;
+        grp.add(rail);
+        const bend = new THREE.Mesh(new THREE.TorusGeometry(0.20, 0.04, 10, 18, Math.PI), railMat);
+        bend.rotation.z = Math.PI / 2;
+        bend.position.set(dx, 1.23, 0.18);
+        bend.castShadow = true;
+        grp.add(bend);
+      }
+      // steps
+      const stepMat = new THREE.MeshStandardMaterial({ color: 0xDCE6EA, roughness: 0.55, metalness: 0.25 });
+      for (let i = 0; i < 4; i++) {
+        const s = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 0.28), stepMat);
+        s.position.set(0, -0.18 - i * 0.32, -0.10);
+        grp.add(s);
+      }
+      g.add(grp);
+      return grp;
+    }
+    // Place ladders at both ends on the right side.
+    addLadder(poolCX + poolW/2 - 1.0, poolCZ + poolD/2 - 1.2, Math.PI);
+    addLadder(poolCX + poolW/2 - 1.0, poolCZ - poolD/2 + 1.2, 0);
+
+    // Luxury props: planters + loungers around the pool deck.
+    const planterMat = new THREE.MeshStandardMaterial({ color: 0xE7E3DA, roughness: 0.9, metalness: 0.0 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x2F7D4E, roughness: 0.9, metalness: 0.0 });
+    function addPlanter(x, z, s = 1) {
+      const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.55*s, 0.65*s, 0.55*s, 18), planterMat);
+      pot.position.set(x, 0.28*s, z);
+      pot.castShadow = true;
+      g.add(pot);
+      const top = new THREE.Mesh(new THREE.SphereGeometry(0.70*s, 12, 10), leafMat);
+      top.position.set(x, 0.85*s, z);
+      top.castShadow = true;
+      g.add(top);
+    }
+    function addLounger(x, z) {
+      const grp = new THREE.Group();
+      grp.position.set(x, 0.0, z);
+      const dx = poolCX - x;
+      const dz = poolCZ - z;
+      grp.rotation.y = Math.atan2(dx, dz) + Math.PI / 2;
+      const frameMat = new THREE.MeshStandardMaterial({ color: 0xC9D2D8, roughness: 0.35, metalness: 0.55 });
+      const cushionMat = new THREE.MeshStandardMaterial({ color: 0xF6F4ED, roughness: 0.85, metalness: 0.0 });
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.10, 0.85), frameMat);
+      base.position.set(0, 0.07, 0);
+      base.castShadow = true;
+      grp.add(base);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.10, 0.85), frameMat);
+      back.position.set(-0.35, 0.25, 0);
+      back.rotation.z = -0.35;
+      back.castShadow = true;
+      grp.add(back);
+      const cush = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.08, 0.78), cushionMat);
+      cush.position.set(0.02, 0.13, 0);
+      grp.add(cush);
+      g.add(grp);
+    }
+    function addDeckSideTable(x, z) {
+      const metal = new THREE.MeshStandardMaterial({ color: 0xd8dde2, roughness: 0.38, metalness: 0.45 });
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.34, 0.04, 22), metal);
+      top.position.set(x, 0.46, z);
+      top.castShadow = true;
+      top.receiveShadow = true;
+      g.add(top);
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.42, 10), metal);
+      stem.position.set(x, 0.22, z);
+      g.add(stem);
+    }
+    function addTowelStack(x, z, ry) {
+      const tMat = new THREE.MeshStandardMaterial({ color: 0xfaf8f4, roughness: 0.92 });
+      for (let i = 0; i < 3; i++) {
+        const r = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.055, 0.24), tMat);
+        r.position.set(x, 0.38 + i * 0.052, z);
+        r.rotation.y = ry + i * 0.08;
+        g.add(r);
+      }
+    }
+    function addDeckMatBand(z0, z1, cx, halfW) {
+      const matTex = makeMarbleTexture(0xe8e4dc, 0xd4cfc4, 2);
+      matTex.repeat.set(2, 0.5);
+      const m = new THREE.Mesh(
+        new THREE.PlaneGeometry(halfW * 2, Math.abs(z1 - z0)),
+        new THREE.MeshStandardMaterial({ map: matTex, color: 0xffffff, roughness: 0.75, metalness: 0.0 })
+      );
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(cx, 0.008, (z0 + z1) / 2);
+      m.receiveShadow = true;
+      g.add(m);
+    }
+    // Sun loungers on front deck (set back in +Z so the row clears the steam room glass box in XZ).
+    const frontDeckZ = poolCZ + holeD / 2 + frontSpace / 2;
+    const loungeZ = frontDeckZ + 3.55;
+    const loungeXs = [-19.2, -6.2, -1.2, 3.8, 8.8, 14.2, 18.8];
+    loungeXs.forEach(lx => addLounger(lx, loungeZ));
+    for (let i = 0; i < loungeXs.length - 1; i++) {
+      const mx = (loungeXs[i] + loungeXs[i + 1]) / 2;
+      if (i % 2 === 0) addDeckSideTable(mx, loungeZ + 0.55);
+      else addTowelStack(mx + 0.35, loungeZ + 0.4, 0.15);
+    }
+    addDeckMatBand(loungeZ - 1.2, loungeZ + 1.15, 0, 22);
+    // Planters in corners for Arkadians luxury vibe.
+    addPlanter(-W/2 + 2.0,  D/2 - 2.0, 1.0);
+    addPlanter( W/2 - 2.0,  D/2 - 2.0, 1.0);
+    addPlanter(-W/2 + 2.2, -D/2 + 2.2, 0.9);
+    addPlanter( W/2 - 2.2, -D/2 + 2.2, 0.9);
+
+    // Luxury shower + storage zone on the left side.
+    const shower = new THREE.Group();
+    shower.position.set(-W/2 + 4.6, 0, zFront + frontSpace/2 - 1.8);
+    g.add(shower);
+    const shW = 4.8, shD = 2.6, shH = 2.6;
+    const shTileTex = makeCeramicTileTexture(0xDCE7E9, 0xF7F6F3, 16);
+    shTileTex.repeat.set(2.4, 1.6);
+    const shTileMat = new THREE.MeshStandardMaterial({ map: shTileTex, color: 0xFFFFFF, roughness: 0.85, metalness: 0.0, side: THREE.DoubleSide });
+    const shFloor = new THREE.Mesh(new THREE.BoxGeometry(shW, 0.12, shD), shTileMat);
+    shFloor.position.set(0, 0.06, 0);
+    shower.add(shFloor);
+    const shBack = new THREE.Mesh(new THREE.BoxGeometry(shW, shH, 0.14), shTileMat);
+    shBack.position.set(0, shH/2, -shD/2);
+    shower.add(shBack);
+    const shSide = new THREE.Mesh(new THREE.BoxGeometry(0.14, shH, shD), shTileMat);
+    shSide.position.set(-shW/2, shH/2, 0);
+    shower.add(shSide);
+    const shGlassMat = new THREE.MeshStandardMaterial({ color: 0xE7F1F4, transparent: true, opacity: 0.22, roughness: 0.10, metalness: 0.0, side: THREE.DoubleSide });
+    const shGlass = new THREE.Mesh(new THREE.PlaneGeometry(shW * 0.62, shH), shGlassMat);
+    shGlass.position.set(shW/2 - 0.02, shH/2, 0);
+    shGlass.rotation.y = -Math.PI/2;
+    shower.add(shGlass);
+    // Shower head + pipe
+    const chrome = new THREE.MeshStandardMaterial({ color: 0xC9D2D8, roughness: 0.25, metalness: 0.85 });
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, shH * 0.85, 12), chrome);
+    pipe.position.set(-shW/2 + 0.55, shH*0.52, -shD/2 + 0.08);
+    shower.add(pipe);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.06, 16), chrome);
+    head.position.set(-shW/2 + 0.55, shH*0.92, -shD/2 + 0.18);
+    head.rotation.x = Math.PI/2;
+    shower.add(head);
+
+    // Storage cabinets beside shower
+    const cab = new THREE.Group();
+    cab.position.set(-W/2 + 3.0, 0, zFront + frontSpace/2 - 4.6);
+    cab.rotation.y = Math.PI; // face into the room
+    g.add(cab);
+    const cabMat = new THREE.MeshStandardMaterial({ color: 0xF2EFE8, roughness: 0.85, metalness: 0.0 });
+    const cabFrame = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.2, 0.7), cabMat);
+    cabFrame.position.set(0, 1.1, 0);
+    cabFrame.castShadow = true;
+    cab.add(cabFrame);
+    const doorMat2 = new THREE.MeshStandardMaterial({ color: 0xE7E3DA, roughness: 0.9, metalness: 0.0 });
+    const dL = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.0, 0.05), doorMat2);
+    dL.position.set(-0.65, 1.1, 0.38);
+    cab.add(dL);
+    const dR = dL.clone();
+    dR.position.x = 0.65;
+    cab.add(dR);
+    const handleMat2 = new THREE.MeshStandardMaterial({ color: 0xC9D2D8, roughness: 0.25, metalness: 0.85 });
+    for (const hx of [-0.20, 0.20]) {
+      const h = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.18, 12), handleMat2);
+      h.rotation.z = Math.PI/2;
+      h.position.set(hx, 1.1, 0.42);
+      cab.add(h);
+    }
+
+    // Locker bank — back wall (left hall), clear of steam room & jacuzzi
+    const lockMetal = new THREE.MeshStandardMaterial({ color: 0x90a4ae, roughness: 0.42, metalness: 0.55 });
+    const lockAccent = new THREE.MeshStandardMaterial({ color: 0x546e7a, roughness: 0.5, metalness: 0.4 });
+    const lockerGrp = new THREE.Group();
+    lockerGrp.position.set(-15.2, 0, -D / 2 + 0.18);
+    g.add(lockerGrp);
+    const lbW = 11.2, lbH = 2.35, lbD = 0.52;
+    const lockerBack = new THREE.Mesh(new THREE.BoxGeometry(lbW, lbH, 0.12), lockAccent);
+    lockerBack.position.set(0, 1.15, -0.22);
+    lockerBack.castShadow = true;
+    lockerGrp.add(lockerBack);
+    for (let i = 0; i < 9; i++) {
+      const bx = -lbW / 2 + 0.55 + i * 1.22;
+      const door = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.05, 0.07), lockMetal);
+      door.position.set(bx, 1.12, 0.08);
+      door.castShadow = true;
+      lockerGrp.add(door);
+      const slot = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.04, 0.02), lockAccent);
+      slot.position.set(bx, 1.68, 0.13);
+      lockerGrp.add(slot);
+      const dial = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.04, 12), lockAccent);
+      dial.rotation.x = Math.PI / 2;
+      dial.position.set(bx + 0.38, 1.05, 0.13);
+      lockerGrp.add(dial);
+    }
+    const benchMat = new THREE.MeshStandardMaterial({ color: 0xd7ccc8, roughness: 0.85 });
+    const lockBench = new THREE.Mesh(new THREE.BoxGeometry(lbW + 0.6, 0.22, 0.85), benchMat);
+    lockBench.position.set(0, 0.11, 0.62);
+    lockBench.receiveShadow = true;
+    lockerGrp.add(lockBench);
+
+    // Changing cubicles — along back wall to the right of the locker bank (not in front of lockers); curtain opens toward pool (+Z)
+    const frosted = new THREE.MeshStandardMaterial({ color: 0xe8f4f8, transparent: true, opacity: 0.42, roughness: 0.12, metalness: 0.0, side: THREE.DoubleSide });
+    const frameWood = new THREE.MeshStandardMaterial({ color: 0xcfd8dc, roughness: 0.88 });
+    const stallBackMat = new THREE.MeshStandardMaterial({ color: 0xa8b4bc, roughness: 0.82, metalness: 0.06 });
+    const curtainMat = new THREE.MeshStandardMaterial({ color: 0xf2ebe4, roughness: 0.92, transparent: true, opacity: 0.88, side: THREE.DoubleSide });
+    function addChangingStall(cx, cz) {
+      const st = new THREE.Group();
+      st.position.set(cx, 0, cz);
+      const sw = 2.15;
+      const sd = 1.72;
+      const sh = 2.38;
+      const fl = new THREE.Mesh(new THREE.BoxGeometry(sw, 0.07, sd), frameWood);
+      fl.position.set(0, 0.035, 0);
+      fl.receiveShadow = true;
+      st.add(fl);
+      const back = new THREE.Mesh(new THREE.BoxGeometry(sw, sh, 0.1), stallBackMat);
+      back.position.set(0, sh / 2 + 0.04, -sd / 2 + 0.05);
+      back.castShadow = true;
+      st.add(back);
+      const sideGeo = new THREE.PlaneGeometry(sd - 0.12, sh);
+      const sideL = new THREE.Mesh(sideGeo, frosted);
+      sideL.position.set(-sw / 2 + 0.02, sh / 2 + 0.04, 0);
+      sideL.rotation.y = Math.PI / 2;
+      st.add(sideL);
+      const sideR = new THREE.Mesh(sideGeo.clone(), frosted);
+      sideR.position.set(sw / 2 - 0.02, sh / 2 + 0.04, 0);
+      sideR.rotation.y = -Math.PI / 2;
+      st.add(sideR);
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, sw - 0.2, 10), lockAccent);
+      rod.rotation.z = Math.PI / 2;
+      rod.position.set(0, sh + 0.06, sd / 2 - 0.12);
+      st.add(rod);
+      const curt = new THREE.Mesh(new THREE.PlaneGeometry(sw - 0.18, sh - 0.12), curtainMat);
+      curt.position.set(0, sh / 2 + 0.04, sd / 2 - 0.03);
+      st.add(curt);
+      const sign = new THREE.Mesh(new THREE.BoxGeometry(sw * 0.55, 0.14, 0.03), lockAccent);
+      sign.position.set(0, sh + 0.18, sd / 2 - 0.06);
+      st.add(sign);
+      g.add(st);
+    }
+    const stallDepth = 1.72;
+    const lockerWallZ = -D / 2 + 0.18;
+    // Flush cubicle backs to the back wall (same depth line as lockers); sit to +X of locker row
+    const stallFlushZ = lockerWallZ + stallDepth / 2 - 0.05;
+    const lockerRightX = -15.2 + lbW / 2;
+    const stallGap = 0.28;
+    const stallW = 2.15;
+    const stallHalf = stallW / 2;
+    const firstStallCX = lockerRightX + stallGap + stallHalf;
+    const secondStallCX = firstStallCX + stallW + stallGap;
+    addChangingStall(firstStallCX, stallFlushZ);
+    addChangingStall(secondStallCX, stallFlushZ);
+
+    const showerCX = -W / 2 + 4.6;
+    const showerCZ = zFront + frontSpace / 2 - 1.8;
+    g.userData.poolRitualZones = {
+      lockers: { x: -15.2, z: -D / 2 + 0.55, r: 3.8 },
+      changing: { x: (firstStallCX + secondStallCX) / 2, z: stallFlushZ, r: 4.5 },
+      shower: { x: showerCX, z: showerCZ, r: 2.5 }
+    };
+
+    // Pool water (clear surface above tiled basin)
+    let water = null;
+    if (THREE.Water) {
+      const normals = new THREE.TextureLoader().load('https://threejs.org/examples/textures/waternormals.jpg');
+      normals.wrapS = normals.wrapT = THREE.RepeatWrapping;
+      const waterGeo = new THREE.PlaneGeometry(poolW - 0.1, poolD - 0.1, 1, 1);
+      water = new THREE.Water(waterGeo, {
+        textureWidth: 512,
+        textureHeight: 512,
+        color: 0x6FD2FF,
+        scale: 1.25,
+        flowDirection: new THREE.Vector2(1, 0.6),
+        waterNormals: normals
+      });
+      water.rotation.x = -Math.PI / 2;
+      water.position.set(poolCX, surfaceY, poolCZ);
+      water.renderOrder = 2;
+      if (water.material) water.material.depthWrite = false;
+      g.add(water);
+    } else {
+      const wm = new THREE.MeshStandardMaterial({ color: 0xBFEFFF, transparent: true, opacity: 0.55, roughness: 0.03, metalness: 0.0, emissive: 0x062433, emissiveIntensity: 0.10 });
+      wm.depthWrite = false;
+      water = new THREE.Mesh(new THREE.PlaneGeometry(poolW - 0.1, poolD - 0.1), wm);
+      water.rotation.x = -Math.PI / 2;
+      water.position.set(poolCX, surfaceY, poolCZ);
+      water.renderOrder = 2;
+      g.add(water);
+    }
+    g.userData.water = water;
+
+    // Guaranteed-visible clear water surface overlay (prevents "no water" perception).
+    const waterSurface = new THREE.Mesh(
+      new THREE.PlaneGeometry(poolW - 0.12, poolD - 0.12),
+      // Unlit material so lighting can’t wash it to white.
+      new THREE.MeshBasicMaterial({
+        color: 0x1E8CFF,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false
+      })
+    );
+    waterSurface.rotation.x = -Math.PI / 2;
+    waterSurface.position.set(poolCX, surfaceY + 0.004, poolCZ);
+    waterSurface.renderOrder = 9;
+    g.add(waterSurface);
+
+    // Subtle tint underlay (keeps surface clear, not opaque blue).
+    const waterTint = new THREE.Mesh(
+      new THREE.PlaneGeometry(poolW - 0.12, poolD - 0.12),
+      new THREE.MeshStandardMaterial({
+        color: 0x69CFFF,
+        transparent: true,
+        opacity: 0.10,
+        roughness: 0.20,
+        metalness: 0.0,
+        emissive: 0x031820,
+        emissiveIntensity: 0.04,
+        depthWrite: false
+      })
+    );
+    waterTint.rotation.x = -Math.PI / 2;
+    waterTint.position.set(poolCX, surfaceY - 0.016, poolCZ);
+    waterTint.renderOrder = 1;
+    g.add(waterTint);
+
+    // Pool rim tile — MUST be a frame (not a solid slab) so it doesn't cover the water.
+    const rimMat = new THREE.MeshStandardMaterial({ color: 0xF3EDDF, roughness: 0.55, metalness: 0.05 });
+    const rimH = 0.06;
+    const rimTopY = 0.03;
+    const rimW = 0.65; // frame thickness
+    function rimStrip(w, d, x, z) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, rimH, d), rimMat);
+      m.position.set(x, rimTopY, z);
+      m.receiveShadow = true;
+      m.castShadow = true;
+      g.add(m);
+      return m;
+    }
+    // Front/back strips
+    rimStrip(poolW + 1.2, rimW, poolCX, poolCZ + poolD / 2 + rimW / 2);
+    rimStrip(poolW + 1.2, rimW, poolCX, poolCZ - poolD / 2 - rimW / 2);
+    // Left/right strips
+    rimStrip(rimW, poolD + 1.2, poolCX - poolW / 2 - rimW / 2, poolCZ);
+    rimStrip(rimW, poolD + 1.2, poolCX + poolW / 2 + rimW / 2, poolCZ);
+
+    // Jacuzzi (hot tub) beside the lap pool so it's always in view.
+    const jx = poolCX + poolW / 2 + 6.5, jz = poolCZ;
+    const tubOuter = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.2, 0.8, 32), rimMat);
+    tubOuter.position.set(jx, 0.35, jz);
+    tubOuter.castShadow = true;
+    g.add(tubOuter);
+    const tubInner = new THREE.Mesh(new THREE.CylinderGeometry(2.65, 2.65, 0.82, 32), basinMat);
+    tubInner.position.set(jx, 0.34, jz);
+    g.add(tubInner);
+    // Jacuzzi water: force visible blue regardless of lighting.
+    const jWaterMat = new THREE.MeshBasicMaterial({
+      color: 0x1E8CFF,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false
+    });
+    const jWater = new THREE.Mesh(new THREE.CircleGeometry(2.55, 32), jWaterMat);
+    jWater.rotation.x = -Math.PI / 2;
+    jWater.position.set(jx, 0.58, jz);
+    jWater.renderOrder = 9;
+    g.add(jWater);
+
+    // Jacuzzi seats + steps (simple, readable geometry)
+    const jSeatMat = new THREE.MeshStandardMaterial({ color: 0xF2F6F7, roughness: 0.55, metalness: 0.02 });
+    // Ring bench
+    const jBench = new THREE.Mesh(new THREE.TorusGeometry(2.05, 0.22, 12, 48), jSeatMat);
+    jBench.rotation.x = Math.PI / 2;
+    jBench.position.set(jx, 0.34, jz);
+    jBench.castShadow = true;
+    g.add(jBench);
+    // Steps on one side
+    const stepMatJ = new THREE.MeshStandardMaterial({ color: 0xF3EDDF, roughness: 0.6, metalness: 0.05 });
+    const stepZ = jz + 1.35;
+    for (let i = 0; i < 3; i++) {
+      const s = new THREE.Mesh(new THREE.BoxGeometry(1.05 - i*0.18, 0.14, 0.55), stepMatJ);
+      s.position.set(jx, 0.10 + i*0.14, stepZ - i*0.18);
+      s.castShadow = true;
+      g.add(s);
+    }
+    const bubbles = new THREE.Group();
+    bubbles.name = 'jacuzziBubbles';
+    bubbles.position.set(jx, 0.59, jz);
+    g.add(bubbles);
+    const bubbleMat = new THREE.MeshStandardMaterial({ color: 0xEAF8FF, transparent: true, opacity: 0.32, roughness: 0.2, metalness: 0.0, emissive: 0xBDEBFF, emissiveIntensity: 0.22 });
+    for (let i = 0; i < 48; i++) {
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.04 + Math.random() * 0.06, 10, 8), bubbleMat);
+      const r = Math.random() * 2.35;
+      const a = Math.random() * Math.PI * 2;
+      // Keep bubbles inside the water volume (start below surface).
+      b.position.set(Math.cos(a) * r, -0.26 + Math.random() * 0.22, Math.sin(a) * r);
+      b.userData.vy = 0.35 + Math.random() * 0.55;
+      b.userData.seed = Math.random() * Math.PI * 2;
+      b.userData.r0 = r;
+      b.userData.a0 = a;
+      bubbles.add(b);
+    }
+    const hot = new THREE.PointLight(0x3CC7FF, 1.25, 16, 2.0);
+    hot.position.set(jx, 1.3, jz);
+    g.add(hot);
+
+    // Steam room — front-left open deck (lots of circulation space); door faces the hall/pool.
+    const steamRoom = new THREE.Group();
+    steamRoom.position.set(-11.5, 0, D / 2 - 5.85);
+    steamRoom.rotation.y = Math.PI;
+    g.add(steamRoom);
+    const srW = 7.5, srD = 6.5, srH = 3.6;
+    // Steam room: glass enclosure with one solid white wall.
+    const srWallMat = new THREE.MeshStandardMaterial({ color: 0xF2EFE8, roughness: 0.95 });
+    const srGlassMat = new THREE.MeshStandardMaterial({ color: 0xDCE7E9, transparent: true, opacity: 0.18, roughness: 0.08, metalness: 0.0, side: THREE.DoubleSide });
+    const srBase = new THREE.Mesh(new THREE.BoxGeometry(srW, 0.18, srD), tileMat);
+    srBase.position.set(0, -0.09, 0);
+    srBase.receiveShadow = true;
+    steamRoom.add(srBase);
+    // Back wall is a mosaic feature wall (gold/black/white)
+    const mosaicTex = makeMosaicTexture([0x101012, 0xF7F6F3, 0xCFA54A], 0xEFE9DC, 26);
+    mosaicTex.repeat.set(1.2, 1.0);
+    const srFeatureMat = new THREE.MeshStandardMaterial({ map: mosaicTex, color: 0xFFFFFF, roughness: 0.7, metalness: 0.08, side: THREE.DoubleSide });
+    const srBack = new THREE.Mesh(new THREE.BoxGeometry(srW, srH, 0.18), srFeatureMat);
+    srBack.position.set(0, srH / 2, -srD / 2);
+    steamRoom.add(srBack);
+    // Side walls are glass
+    const srSideA = new THREE.Mesh(new THREE.PlaneGeometry(srD, srH), srGlassMat);
+    srSideA.position.set(-srW / 2 + 0.01, srH / 2, 0);
+    srSideA.rotation.y = Math.PI / 2;
+    steamRoom.add(srSideA);
+    const srSideB = srSideA.clone();
+    srSideB.position.x = srW / 2 - 0.01;
+    srSideB.rotation.y = -Math.PI / 2;
+    steamRoom.add(srSideB);
+    // Front wall segments + door opening
+    const frontGlass = new THREE.Mesh(new THREE.PlaneGeometry(srW, srH), srGlassMat);
+    frontGlass.position.set(0, srH / 2, srD / 2 - 0.01);
+    frontGlass.rotation.y = Math.PI;
+    steamRoom.add(frontGlass);
+    const srCeil = new THREE.Mesh(new THREE.BoxGeometry(srW, 0.12, srD), ceilingMat);
+    srCeil.position.set(0, srH, 0);
+    steamRoom.add(srCeil);
+    // Door overlay (slightly less opaque)
+    const doorMat = new THREE.MeshStandardMaterial({ color: 0xEAF2F4, transparent: true, opacity: 0.10, roughness: 0.08, metalness: 0.0, side: THREE.DoubleSide });
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(srW * 0.28, srH * 0.82), doorMat);
+    door.position.set(0, srH * 0.49, srD / 2 + 0.005);
+    steamRoom.add(door);
+    // Simple handle on the door (so it reads like an entrance)
+    const handleMat = new THREE.MeshStandardMaterial({ color: 0xC9D2D8, roughness: 0.25, metalness: 0.85 });
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.22, 12), handleMat);
+    handle.rotation.z = Math.PI / 2;
+    handle.position.set(srW * 0.08, srH * 0.49, srD / 2 + 0.03);
+    steamRoom.add(handle);
+    const handleBase = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.01, 12), handleMat);
+    handleBase.rotation.x = Math.PI / 2;
+    handleBase.position.set(srW * 0.08, srH * 0.49, srD / 2 + 0.022);
+    steamRoom.add(handleBase);
+    // Tiered cedar-style benches on three walls (typical steam room — clear seating surfaces).
+    const srBenchMat = new THREE.MeshStandardMaterial({ color: 0xc5b39a, roughness: 0.86, metalness: 0.02 });
+    const seatH = 0.44;
+    const seatTh = 0.13;
+    const backBench = new THREE.Mesh(new THREE.BoxGeometry(srW - 0.42, seatTh, 0.58), srBenchMat);
+    backBench.position.set(0, seatH, -srD / 2 + 0.44);
+    backBench.castShadow = true;
+    backBench.receiveShadow = true;
+    steamRoom.add(backBench);
+    const backFoot = new THREE.Mesh(new THREE.BoxGeometry(srW - 0.55, 0.11, 0.36), srBenchMat);
+    backFoot.position.set(0, 0.08, -srD / 2 + 0.72);
+    steamRoom.add(backFoot);
+    const tierBack = new THREE.Mesh(new THREE.BoxGeometry(srW - 0.55, 0.16, 0.38), srBenchMat);
+    tierBack.position.set(0, seatH + seatTh + 0.12, -srD / 2 + 0.48);
+    tierBack.castShadow = true;
+    steamRoom.add(tierBack);
+    const sideDeep = srD - 1.55;
+    const sideBenchL = new THREE.Mesh(new THREE.BoxGeometry(0.52, seatTh, sideDeep), srBenchMat);
+    sideBenchL.position.set(-srW / 2 + 0.36, seatH, 0.22);
+    sideBenchL.castShadow = true;
+    steamRoom.add(sideBenchL);
+    const sideBenchR = new THREE.Mesh(new THREE.BoxGeometry(0.52, seatTh, sideDeep), srBenchMat);
+    sideBenchR.position.set(srW / 2 - 0.36, seatH, 0.22);
+    sideBenchR.castShadow = true;
+    steamRoom.add(sideBenchR);
+    const footL = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.1, sideDeep - 0.2), srBenchMat);
+    footL.position.set(-srW / 2 + 0.36, 0.07, 0.22);
+    steamRoom.add(footL);
+    const footR = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.1, sideDeep - 0.2), srBenchMat);
+    footR.position.set(srW / 2 - 0.36, 0.07, 0.22);
+    steamRoom.add(footR);
+    const steamLight = new THREE.PointLight(0xFFE6B8, 0.6, 10, 2.0);
+    steamLight.position.set(0, 2.2, 0);
+    steamRoom.add(steamLight);
+    // Steam particles (soft fog puffs — avoid "bubble" look)
+    const steam = new THREE.Group();
+    steam.name = 'steamParticles';
+    steamRoom.add(steam);
+    const puffMat = new THREE.MeshStandardMaterial({ color: 0xF2F4F5, transparent: true, opacity: 0.14, roughness: 1.0, metalness: 0.0, emissive: 0x000000, emissiveIntensity: 0.0 });
+    for (let i = 0; i < 24; i++) {
+      const puff = new THREE.Mesh(new THREE.IcosahedronGeometry(0.28 + Math.random() * 0.32, 0), puffMat);
+      puff.position.set((Math.random() - 0.5) * 2.6, 0.6 + Math.random() * 2.2, (Math.random() - 0.5) * 2.0);
+      puff.userData.vy = 0.12 + Math.random() * 0.18;
+      puff.userData.seed = Math.random() * Math.PI * 2;
+      steam.add(puff);
+    }
+
+    // Warm interior lights
+    for (const lx of [-28, -12, 4, 20, 34]) {
+      const l = new THREE.PointLight(0xFFFAEC, 0.7, 18, 1.7);
+      l.position.set(lx, H - 1.1, 0);
+      g.add(l);
+    }
+
+    g.userData.bounds = { minX: -W / 2 + 1.4, maxX: W / 2 - 1.4, minZ: -D / 2 + 1.4, maxZ: D / 2 - 1.4 };
+    // Spawn close to the pool edge so the water is immediately visible.
+    g.userData.spawn = { x: poolCX, z: poolCZ + poolD / 2 + 3.8 };
+    // Water detection: lap basin rect OR jacuzzi circle only. Do NOT use one big AABB to maxX:
+    // that included the dry deck/jacuzzi rim so wading Y was applied on solid floor (looked like sinking).
+    g.userData.poolZone = { surfaceY: surfaceY, depth: poolDepth };
+    g.userData.lapPoolRect = {
+      minX: poolCX - poolW / 2 + 0.22,
+      maxX: poolCX + poolW / 2 - 0.22,
+      minZ: poolCZ - poolD / 2 + 0.22,
+      maxZ: poolCZ + poolD / 2 - 0.22
+    };
+    g.userData.jacuzziCenter = { x: jx, z: jz };
+    g.userData.jacuzziWaterR = 2.58;
     g.traverse(o => { if (o.isMesh && !o.receiveShadow) o.castShadow = true; });
     return g;
   }
@@ -2283,7 +2874,8 @@
       new THREE.BoxGeometry(W, 0.2, D),
       new THREE.MeshStandardMaterial({ color: 0x2C6C3E, roughness: 0.78, metalness: 0.02 })
     );
-    court.position.y = -0.1; court.receiveShadow = true; g.add(court);
+    // Lift slightly so the top face doesn't fight the garden lawn plane.
+    court.position.y = -0.07; court.receiveShadow = true; g.add(court);
     // Court inner (blue)
     const inner = new THREE.Mesh(new THREE.BoxGeometry(COURT_W, 0.05, COURT_L),
       new THREE.MeshStandardMaterial({ color: 0x1A6BA8, roughness: 0.7 }));
@@ -2358,6 +2950,8 @@
     const greenMat = new THREE.MeshStandardMaterial({ color: 0x2F7A44, roughness: 0.92, metalness: 0.02 });
     const green = new THREE.Mesh(new THREE.PlaneGeometry(W, D, 24, 18), greenMat);
     green.rotation.x = -Math.PI / 2;
+    // Lift slightly so it doesn't z-fight with the garden lawn at y=0.
+    green.position.y = 0.03;
     green.receiveShadow = true;
     // Subtle undulation so it reads as a "course" but stays playable
     const pos = green.geometry.attributes.position;
@@ -2376,7 +2970,7 @@
       new THREE.MeshStandardMaterial({ color: 0x25643A, roughness: 0.95, metalness: 0.0 })
     );
     fringe.rotation.x = -Math.PI / 2;
-    fringe.position.y = 0.002;
+    fringe.position.y = 0.032;
     fringe.receiveShadow = true;
     g.add(fringe);
 
@@ -2598,7 +3192,8 @@
   // Resort layout positions (world-space placement so all amenities are visible from the start)
   // Camera at south (-z), looking +z. Pool front, towers mid, beach + sea horizon at back.
   const AMENITY_POS = {
-    pool:   { x: 0,    z: 8,   ry: 0 },
+    // Face into the pool hall on entry (so we don't start staring at a wall).
+    pool:   { x: 0,    z: 8,   ry: Math.PI },
     tennis: { x: -38,  z: 8,   ry: 0 },
     beach:  { x: 0,    z: 70,  ry: Math.PI },
     golf:   { x: 38,   z: 8,   ry: 0 },
@@ -4440,6 +5035,10 @@
     });
     state.activeAmenity = id;
     state.mode = 'orbit';
+    // Indoor amenities should not show the outdoor garden/towers behind them.
+    const showOutdoor = !!meta.outdoor;
+    gardenGroup.visible = showOutdoor;
+    towerGroup.visible = showOutdoor;
     state.selectedLayout = null;
     state.selectedUnitPlan = null;
     document.getElementById('roomModal').classList.remove('show');
@@ -4466,14 +5065,18 @@
       if (personAvatar.userData && personAvatar.userData.club) personAvatar.userData.club.visible = true;
       if (personAvatar.userData && personAvatar.userData.racket) personAvatar.userData.racket.visible = false;
     }
+    if (id === 'pool') {
+      initPoolRitual();
+      showToast('Back wall: lockers → changing cubicles → pool. After swimming: shower → lockers → change.');
+    }
     updateAmenitiesPanel();
   }
 
   function activityHintFor(id) {
-    if (id === 'pool') return 'Walk into the pool · ENTER to swim';
+    if (id === 'pool') return 'Lockers → changing → swim · then shower → lockers → changing';
     if (id === 'beach') return 'Walk into the sea · ENTER to swim';
     if (id === 'tennis') return 'A / D to move · SPACE to swing';
-    if (id === 'golf') return 'ENTER to start · hold SPACE to set power';
+    if (id === 'golf') return 'ENTER to select power · ENTER to shoot';
     if (id === 'gym') return 'Walk to equipment · ENTER to start';
     if (id === 'rooftop') return 'WASD to walk · enjoy the terrace';
     return 'Press Walk to stroll inside';
@@ -4481,7 +5084,12 @@
 
   function exitAmenity() {
     if (!state.activeAmenity) return;
+    const leavingPool = state.activeAmenity === 'pool';
     if (state.walkMode) exitWalkMode();
+    if (leavingPool) {
+      applyPoolAttire(false);
+      state.poolRitual = null;
+    }
     state.activeAmenity = null;
     state.activeActivity = null;
     state.swimMode = false;
@@ -4517,8 +5125,17 @@
   function updateAmenitiesPanel() {
     const p = document.getElementById('amenitiesPanel');
     if (!p) return;
-    const showInGarden = state.mode === 'garden' && !state.activeAmenity;
+    // Allow opening amenities while walking in the garden (otherwise the pool feels "missing").
+    // Still hide when inside an amenity or when designing an apartment.
+    const inGardenContext = (state.mode === 'garden') || (state.mode === 'walk' && !state.activeAmenity && !state.selectedLayout);
+    const showInGarden = inGardenContext && !state.activeAmenity;
     p.classList.toggle('show', showInGarden);
+    // If we show the panel during walk mode, make sure the user can click it (no pointer lock).
+    if (showInGarden && state.mode === 'walk') {
+      state.freeMouse = true;
+      exitPointerLockIfNeeded();
+      updateMouseLockButton();
+    }
   }
 
   function changeStyle(id){
@@ -4897,20 +5514,23 @@
     return best;
   }
 
-  // Pool: rectangular swim zone in local pool coords (indoor lap pool)
+  // Pool: lap basin (strict rect) OR jacuzzi water disk — not the surrounding deck or walkway.
   function isInPoolWater(localX, localZ) {
     const sc = amenityScenes['pool'];
-    if (!sc) return false;
-    const z = sc.userData.poolZone;
-    if (!z) return false;
-    if (z.type === 'rect') {
-      return localX >= z.minX && localX <= z.maxX && localZ >= z.minZ && localZ <= z.maxZ;
+    if (!sc || !sc.userData) return false;
+    const ud = sc.userData;
+    const lap = ud.lapPoolRect;
+    if (lap) {
+      if (localX >= lap.minX && localX <= lap.maxX && localZ >= lap.minZ && localZ <= lap.maxZ) return true;
     }
-    // legacy horseshoe support
-    const r = Math.hypot(localX, localZ);
-    if (r < (z.innerR || 0) + 0.05 || r > (z.outerR || 0) - 0.05) return false;
-    if (localZ > 0) return false;
-    return true;
+    const jc = ud.jacuzziCenter;
+    const jr = ud.jacuzziWaterR;
+    if (jc && typeof jr === 'number') {
+      const dx = localX - jc.x;
+      const dz = localZ - jc.z;
+      if (Math.hypot(dx, dz) < jr) return true;
+    }
+    return false;
   }
 
   // Beach: sea is at z < shoreLine in local beach coords
@@ -4920,14 +5540,155 @@
     return localZ < shore + 1 && localZ > -200;
   }
 
+  function applyPoolAttire(swimwear) {
+    const pm = personAvatar.userData && personAvatar.userData.poolMaterials;
+    if (!pm || !pm.torso || !pm.pants) return;
+    pm.torso.color.setHex(swimwear ? pm.swimTorso : pm.streetTorso);
+    pm.pants.color.setHex(swimwear ? pm.swimPants : pm.streetPants);
+  }
+
+  function initPoolRitual() {
+    state.poolRitual = { step: 'need_locker' };
+    applyPoolAttire(false);
+  }
+
+  function poolRitualZoneAt(localX, localZ) {
+    const sc = amenityScenes['pool'];
+    const zones = sc && sc.userData && sc.userData.poolRitualZones;
+    if (!zones) return null;
+    function hit(key) {
+      const o = zones[key];
+      return o && Math.hypot(localX - o.x, localZ - o.z) <= o.r;
+    }
+    if (hit('lockers')) return 'lockers';
+    if (hit('changing')) return 'changing';
+    if (hit('shower')) return 'shower';
+    return null;
+  }
+
+  function poolProximityHud(local) {
+    if (!state.poolRitual) return null;
+    const step = state.poolRitual.step;
+    const zone = poolRitualZoneAt(local.x, local.z);
+    const inWater = isInPoolWater(local.x, local.z);
+    if (step === 'need_locker') {
+      if (zone === 'lockers') return ['Indoor Pool', 'ENTER · Collect towel & swimwear', 'Take'];
+      return ['Indoor Pool', 'Back wall · Lockers first, then changing cubicles', null];
+    }
+    if (step === 'have_suit_need_change') {
+      if (zone === 'changing') return ['Changing room', 'ENTER · Put on swimwear', 'Change'];
+      return ['Indoor Pool', 'Cubicles by the lockers · change before swimming', null];
+    }
+    if (step === 'ready_to_swim') {
+      if (inWater) return ['Indoor Pool', 'ENTER · Swim', 'Swim'];
+      return ['Indoor Pool', 'Walk into the pool when ready', null];
+    }
+    if (step === 'need_shower') {
+      if (zone === 'shower') return ['Shower', 'ENTER · Rinse after swimming', 'Rinse'];
+      return ['After swim', 'Shower area (glass stall) · rinse off', null];
+    }
+    if (step === 'need_locker_after') {
+      if (zone === 'lockers') return ['Lockers', 'ENTER · Collect street clothes', 'Collect'];
+      return ['After shower', 'Lockers · pick up your clothes', null];
+    }
+    if (step === 'need_change_out') {
+      if (zone === 'changing') return ['Changing room', 'ENTER · Change to street clothes', 'Dress'];
+      return ['Indoor Pool', 'Cubicles · change back into your clothes', null];
+    }
+    return ['Indoor Pool', 'Explore the pool hall', null];
+  }
+
+  function handlePoolActivityAction() {
+    if (!state.poolRitual) initPoolRitual();
+    const local = worldToAmenityLocal('pool', walkPos.x, walkPos.z);
+    if (state.swimMode) {
+      stopSwim();
+      return;
+    }
+
+    const zone = poolRitualZoneAt(local.x, local.z);
+    const step = state.poolRitual.step;
+
+    if (zone === 'lockers') {
+      if (step === 'need_locker') {
+        state.poolRitual.step = 'have_suit_need_change';
+        showToast('Towel & swimwear collected · step into a changing cubicle');
+        return;
+      }
+      if (step === 'need_locker_after') {
+        state.poolRitual.step = 'need_change_out';
+        showToast('Street clothes retrieved · change in the cubicle');
+        return;
+      }
+      showToast('Nothing to collect here right now');
+      return;
+    }
+
+    if (zone === 'changing') {
+      if (step === 'have_suit_need_change') {
+        state.poolRitual.step = 'ready_to_swim';
+        applyPoolAttire(true);
+        showToast('Swimwear on · you can enter the pool');
+        return;
+      }
+      if (step === 'need_change_out') {
+        state.poolRitual.step = 'need_locker';
+        applyPoolAttire(false);
+        showToast('You are dressed · visit lockers again before your next swim');
+        return;
+      }
+      showToast('Nothing to change here right now');
+      return;
+    }
+
+    if (zone === 'shower') {
+      if (step === 'need_shower') {
+        state.poolRitual.step = 'need_locker_after';
+        showToast('Rinsed · collect your things at the lockers');
+        return;
+      }
+      showToast(step === 'ready_to_swim' ? 'Swim first — then rinse here after' : 'Use this shower after your swim');
+      return;
+    }
+
+    const inWater = isInPoolWater(local.x, local.z);
+    if (inWater) {
+      if (step === 'ready_to_swim') {
+        startSwim('pool');
+        return;
+      }
+      if (step === 'need_locker' || step === 'have_suit_need_change') {
+        showToast('Lockers first · then change · then swim');
+        return;
+      }
+      if (step === 'need_shower' || step === 'need_locker_after' || step === 'need_change_out') {
+        showToast('Shower and change first — you are still wet or not dressed');
+        return;
+      }
+      showToast('Walk to the lockers on the back wall to begin');
+      return;
+    }
+
+    showToast('Follow the signs: lockers → changing → pool → shower → lockers → changing');
+  }
+
   function showMiniHud(title, info, score, btnLabel) {
     const hud = document.getElementById('miniGameHud');
+    // Default placement: centered. Specific activities can override via CSS classes.
+    hud.classList.remove('hud-left', 'hud-right');
     document.getElementById('miniGameTitle').textContent = title;
     document.getElementById('miniGameInfo').textContent = info || '';
     document.getElementById('miniGameScore').textContent = score || '';
     const btn = document.getElementById('miniGameAction');
     btn.textContent = btnLabel || 'Action';
     btn.style.display = btnLabel ? 'inline-block' : 'none';
+    // Pointer lock sends all mouse events to the canvas; release when an on-screen
+    // action exists so the button is clickable (same idea as amenities panel).
+    if (btnLabel && state.walkMode) {
+      state.freeMouse = true;
+      exitPointerLockIfNeeded();
+      updateMouseLockButton();
+    }
     hud.classList.add('show');
   }
   function hideMiniHud() {
@@ -4937,10 +5698,14 @@
   function handleActivityAction() {
     if (!state.activeAmenity || !state.walkMode) return;
     const id = state.activeAmenity;
-    if (id === 'pool' || id === 'beach') {
+    if (id === 'pool') {
+      handlePoolActivityAction();
+      return;
+    }
+    if (id === 'beach') {
       if (state.swimMode) { stopSwim(); return; }
       const local = worldToAmenityLocal(id, walkPos.x, walkPos.z);
-      const inWater = id === 'pool' ? isInPoolWater(local.x, local.z) : isInBeachSea(local.x, local.z);
+      const inWater = isInBeachSea(local.x, local.z);
       if (inWater) startSwim(id);
       else showToast('Walk into the water first');
       return;
@@ -4958,8 +5723,27 @@
       return;
     }
     if (id === 'golf') {
-      if (!state.golf || !state.golf.playing) startGolf();
-      else stopGolf();
+      if (!state.golf || !state.golf.playing) {
+        startGolf();
+        return;
+      }
+      // Golf interaction:
+      // - ENTER once: start selecting power (oscillating bar)
+      // - ENTER again: lock power and take the shot
+      const g = state.golf;
+      const speed = Math.hypot(g.ball.vx, g.ball.vz);
+      if (speed > 0.12) return; // ignore while rolling
+      if (!g.selectingPower) {
+        g.selectingPower = true;
+        g.power01 = 0;
+        g.powerDir = 1;
+        const fill = document.getElementById('golfPowerFill');
+        if (fill) fill.style.width = '0%';
+        const info = document.getElementById('miniGameInfo');
+        if (info) info.textContent = 'ENTER again to hit at selected power';
+      } else {
+        golfConfirmShot();
+      }
       return;
     }
   }
@@ -4969,13 +5753,17 @@
     state.swimPhase = 0;
     state.swimZone = zone;
     showMiniHud(zone === 'pool' ? 'Swimming · Indoor Pool' : 'Swimming · Sea',
-      'WASD / arrows to swim · walk out to climb out', '', null);
+      'WASD / arrows to swim · walk out to climb out', '', 'Stop');
   }
   function stopSwim() {
     state.swimMode = false;
     state.swimZone = null;
     setSwimPose(false);
     hideMiniHud();
+    if (state.activeAmenity === 'pool' && state.poolRitual) {
+      state.poolRitual.step = 'need_shower';
+      showToast('Rinse off at the shower · then lockers · then changing room');
+    }
   }
 
   function setSwimPose(swimming) {
@@ -5152,14 +5940,14 @@
   }
 
   // Golf mini-game — minimal putting:
-  //   ENTER starts/stops. Hold SPACE to charge power, release to putt.
+  //   ENTER starts. ENTER again starts power select; ENTER again shoots.
   //   Strokes tracked; when ball sinks, it resets.
   let golfGroup = null;
   let golfBall = null;
-  const GOLF_HOLE_RADIUS = 0.32;
+  const GOLF_HOLE_RADIUS = 0.42;
   const GOLF_BALL_RADIUS = 0.13;
   const GOLF_MIN_POWER = 1.6;
-  const GOLF_MAX_POWER = 7.0;
+  const GOLF_MAX_POWER = 9.2;
 
   function startGolf() {
     if (!amenityScenes.golf) return;
@@ -5186,11 +5974,15 @@
       hole,
       ball: { x: 0, y: 0.16, z: 8.5, vx: 0, vz: 0 },
       settle: 0,
-      charging: false,
-      power01: 0
+      selectingPower: false,
+      power01: 0,
+      powerDir: 1
     };
     golfBall.position.set(state.golf.ball.x, state.golf.ball.y, state.golf.ball.z);
-    showMiniHud('Golf · putting', 'Hold SPACE to charge · release to putt', 'Strokes: 0  ·  Holed: 0', null);
+    showMiniHud('Golf · putting', 'Press ENTER to select power', 'Strokes: 0  ·  Holed: 0', null);
+    // Put HUD to the side so the player can see the hole while aiming.
+    const hud = document.getElementById('miniGameHud');
+    if (hud) hud.classList.add('hud-right');
     const pow = document.getElementById('miniGamePower');
     if (pow) pow.style.display = 'block';
     const fill = document.getElementById('golfPowerFill');
@@ -5235,23 +6027,12 @@
     if (score) score.textContent = 'Strokes: ' + g.strokes + '  ·  Holed: ' + g.holed;
   }
 
-  function golfChargeStart() {
+  function golfConfirmShot() {
     const g = state.golf;
-    if (!g || !g.playing) return;
-    const speed = Math.hypot(g.ball.vx, g.ball.vz);
-    if (speed > 0.12) return;
-    g.charging = true;
-    g.power01 = 0;
-    const fill = document.getElementById('golfPowerFill');
-    if (fill) fill.style.width = '0%';
-  }
-
-  function golfChargeRelease() {
-    const g = state.golf;
-    if (!g || !g.playing || !g.charging) return;
-    g.charging = false;
+    if (!g || !g.playing || !g.selectingPower) return;
+    g.selectingPower = false;
     // Auto-aim at hole; small variance so it isn't perfectly robotic.
-    const aimVar = (Math.random() - 0.5) * 0.04;
+    const aimVar = (Math.random() - 0.5) * 0.02;
     const dx = g.hole.x - g.ball.x;
     const dz = g.hole.z - g.ball.z;
     const d = Math.max(0.0001, Math.hypot(dx, dz));
@@ -5262,6 +6043,8 @@
     g.power01 = 0;
     const fill = document.getElementById('golfPowerFill');
     if (fill) fill.style.width = '0%';
+    const info = document.getElementById('miniGameInfo');
+    if (info) info.textContent = 'Press ENTER to select power';
   }
 
   function resetGolfBall() {
@@ -5272,31 +6055,36 @@
     g.ball.vx = 0;
     g.ball.vz = 0;
     g.settle = 0;
-    g.charging = false;
+    g.selectingPower = false;
     g.power01 = 0;
+    g.powerDir = 1;
     const fill = document.getElementById('golfPowerFill');
     if (fill) fill.style.width = '0%';
+    const info = document.getElementById('miniGameInfo');
+    if (info) info.textContent = 'Press ENTER to select power';
   }
 
   function updateGolf(dt) {
     const g = state.golf;
     if (!g || !g.playing) return;
-    // Charge power while holding SPACE
-    if (g.charging) {
-      // quick but controllable ramp
-      g.power01 = Math.min(1, g.power01 + dt * 1.15);
+    // Power selection oscillation while selecting
+    if (g.selectingPower) {
+      const rate = 1.25; // cycles per second-ish feel
+      g.power01 += dt * rate * (g.powerDir || 1);
+      if (g.power01 >= 1) { g.power01 = 1; g.powerDir = -1; }
+      if (g.power01 <= 0) { g.power01 = 0; g.powerDir = 1; }
       const fill = document.getElementById('golfPowerFill');
       if (fill) fill.style.width = Math.round(g.power01 * 100) + '%';
     }
     // Simple club animation so golf doesn't feel identical to other activities.
-    // Backswing while charging; relax when not.
+    // Backswing while selecting power; relax when not.
     if (personAvatar.userData && personAvatar.userData.club) {
       const club = personAvatar.userData.club;
-      const targetX = g.charging ? (-0.65 - g.power01 * 0.55) : -0.65;
+      const targetX = g.selectingPower ? (-0.65 - g.power01 * 0.55) : -0.65;
       club.rotation.x += (targetX - club.rotation.x) * (1 - Math.exp(-dt * 18));
     }
-    // Simple rolling friction
-    const friction = 1.9;
+    // Simple rolling friction (tuned so a perfect max-power shot can reach the cup)
+    const friction = 1.2;
     const speed = Math.hypot(g.ball.vx, g.ball.vz);
     if (speed > 0) {
       const dec = Math.min(speed, friction * dt);
@@ -5320,7 +6108,15 @@
     const dx = g.ball.x - g.hole.x;
     const dz = g.ball.z - g.hole.z;
     const dist = Math.hypot(dx, dz);
-    if (dist < GOLF_HOLE_RADIUS && speed < 1.25) {
+    // Gentle "cup assist" so good shots drop instead of stopping on the lip.
+    if (dist < 0.75 && speed < 1.15) {
+      const pull = (0.75 - dist) * 1.4;
+      if (dist > 0.0001) {
+        g.ball.vx += (-dx / dist) * pull * dt;
+        g.ball.vz += (-dz / dist) * pull * dt;
+      }
+    }
+    if (dist < GOLF_HOLE_RADIUS && speed < 1.65) {
       g.holed += 1;
       showToast('Sunk it · strokes: ' + g.strokes);
       resetGolfBall();
@@ -5532,8 +6328,9 @@
       const id = state.activeAmenity;
       let text = 'WASD move · SHIFT sprint · SPACE jump · ENTER interact · ESC exit';
       if (id === 'tennis') text = 'Arrows move · SPACE swing · ESC exit';
-      else if (id === 'golf') text = 'WASD move · hold SPACE power · release putt · ESC exit';
-      else if (id === 'pool' || id === 'beach') text = 'WASD move · ENTER to swim · ESC exit';
+      else if (id === 'golf') text = 'WASD move · SPACE/ENTER power · SPACE/ENTER shoot · ESC exit';
+      else if (id === 'pool') text = 'WASD · ENTER at lockers, changing, shower & pool · ESC exit';
+      else if (id === 'beach') text = 'WASD move · ENTER to swim · ESC exit';
       else if (id === 'gym') text = 'WASD move · ENTER to start workout · ESC exit';
       hint.textContent = text;
     }
@@ -5802,13 +6599,14 @@
       e.preventDefault();
       handleActivityAction();
     }
+    // Golf: SPACE should control power/shot, not jump.
+    if (state.walkMode && state.activeAmenity === 'golf' && e.key === ' ') {
+      e.preventDefault();
+      handleActivityAction();
+    }
     if (state.walkMode && state.activeAmenity === 'tennis' && e.key === ' ') {
       e.preventDefault();
       tennisSwing();
-    }
-    if (state.walkMode && state.activeAmenity === 'golf' && e.key === ' ') {
-      e.preventDefault();
-      golfChargeStart();
     }
     if (state.walkMode && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', ' '].includes(e.key)) {
       e.preventDefault();
@@ -5826,10 +6624,6 @@
   });
   window.addEventListener('keyup', e => {
     state.keys[e.key.toLowerCase()] = false;
-    if (state.walkMode && state.activeAmenity === 'golf' && e.key === ' ') {
-      e.preventDefault();
-      golfChargeRelease();
-    }
   });
   window.addEventListener('blur', () => {
     state.keys = {};
@@ -5961,10 +6755,37 @@
     if (state.walkMode) {
       // Determine baseline ground Y (without jump offset)
       const inActivity = !!state.activeActivity;
+      const abY = state.activeAmenity ? ((AMENITY_POS[state.activeAmenity] && AMENITY_POS[state.activeAmenity].y) || 0) : 0;
+      // Walking in water: chest-deep wade (roughly half the body above the surface), not
+      // feet on the deep end floor (that read as fully underwater vs lane-rope level).
+      const POOL_WADE_BELOW_SURFACE = 0.92;
+      const BEACH_WADE_BELOW_SURFACE = 0.88;
+      let wadeFeetBase = null;
+      let wadeEyeGround = null;
+      if (state.activeAmenity && !state.swimMode) {
+        const loc = worldToAmenityLocal(state.activeAmenity, walkPos.x, walkPos.z);
+        if (state.activeAmenity === 'pool' && isInPoolWater(loc.x, loc.z)) {
+          const sc = amenityScenes['pool'];
+          const pz = sc && sc.userData ? sc.userData.poolZone : null;
+          const surf = (pz && typeof pz.surfaceY === 'number') ? pz.surfaceY : -0.05;
+          const dep = (pz && typeof pz.depth === 'number') ? pz.depth : 1.65;
+          const floorY = abY + surf - dep;
+          const chestWadeY = abY + surf - POOL_WADE_BELOW_SURFACE;
+          wadeFeetBase = Math.max(floorY, chestWadeY);
+          wadeEyeGround = wadeFeetBase + WALK_EYE_HEIGHT;
+        } else if (state.activeAmenity === 'beach' && isInBeachSea(loc.x, loc.z)) {
+          const surf = -0.55;
+          const dep = 1.15;
+          const floorY = abY + surf - dep;
+          const chestWadeY = abY + surf - BEACH_WADE_BELOW_SURFACE;
+          wadeFeetBase = Math.max(floorY, chestWadeY);
+          wadeEyeGround = wadeFeetBase + WALK_EYE_HEIGHT;
+        }
+      }
       let groundY;
       if (state.activeAmenity) {
         if (state.swimMode) {
-          // Swim: keep camera/eye level close to the water surface with soft buoyancy.
+          // Swim: eye height near waterline (prone crawl).
           let surfaceY = -0.55;
           if (state.activeAmenity === 'pool') {
             const sc = amenityScenes['pool'];
@@ -5972,10 +6793,11 @@
             if (z && typeof z.surfaceY === 'number') surfaceY = z.surfaceY;
             else surfaceY = -0.05;
           }
-          // Eye level while swimming sits slightly above the waterline.
-          groundY = surfaceY + WALK_EYE_HEIGHT * 0.72;
+          groundY = abY + surfaceY - 0.06;
+        } else if (wadeEyeGround != null) {
+          groundY = wadeEyeGround;
         } else {
-          groundY = WALK_EYE_HEIGHT;
+          groundY = abY + WALK_EYE_HEIGHT;
         }
       } else {
         const apY = apartmentGroup.position.y;
@@ -6053,7 +6875,7 @@
 
       // Jumping (Roblox-style hop): SPACE in walk mode unless tennis or activity
       walkAvatar.jumpCooldown = Math.max(0, walkAvatar.jumpCooldown - dt);
-      const canJump = !inActivity && !state.swimMode && state.activeAmenity !== 'tennis';
+      const canJump = !inActivity && !state.swimMode && state.activeAmenity !== 'tennis' && state.activeAmenity !== 'golf';
       if (canJump && state.keys[' '] && walkAvatar.grounded && walkAvatar.jumpCooldown <= 0) {
         walkAvatar.velY = 6.6;
         walkAvatar.grounded = false;
@@ -6096,10 +6918,10 @@
           if (s) showMiniHud('Sky Gym', 'Press ENTER to use ' + s.label, '', null);
           else showMiniHud('Sky Gym', 'Walk to a station and press ENTER', '', null);
         } else if (state.activeAmenity === 'pool') {
-          if (isInPoolWater(local.x, local.z)) showMiniHud('Indoor Pool', 'Press ENTER to swim', '', null);
-          else showMiniHud('Indoor Pool', 'Walk into the water · ENTER to swim', '', null);
+          const ph = poolProximityHud(local);
+          if (ph) showMiniHud(ph[0], ph[1], '', ph[2]);
         } else if (state.activeAmenity === 'beach') {
-          if (isInBeachSea(local.x, local.z)) showMiniHud('Beach', 'Press ENTER to swim', '', null);
+          if (isInBeachSea(local.x, local.z)) showMiniHud('Beach', 'Press ENTER or tap Swim', '', 'Swim');
           else showMiniHud('Beach', 'Walk forward into the sea · ENTER to swim', '', null);
         }
       }
@@ -6123,7 +6945,10 @@
       const breathe = Math.sin(time * 0.0018) * 0.02;
       const ud = personAvatar.userData;
       const swimming = state.swimMode;
-      if (swimming) state.swimPhase += dt * 4.0;
+      const swimSpeed = swimming ? Math.hypot(walkVel.x, walkVel.z) : 0;
+      if (swimming) {
+        state.swimPhase += dt * (4.2 + Math.min(swimSpeed, 2.6) * 1.35);
+      }
       // Reset arms/legs every frame to default before activity / walk overrides,
       // so leftover rotations from a previous activity don't bleed through.
       if (ud) {
@@ -6143,6 +6968,7 @@
           ud.armR.rotation.x = sw * 0.65;
           ud.armL.rotation.z = 0.06; ud.armR.rotation.z = -0.06;
           ud.head.rotation.y = breathe;
+          ud.head.rotation.x = 0;
         } else if (state.activeActivity === 'dumbbell' || state.activeActivity === 'barbell') {
           state.gymTimer += dt;
           if (state.gymTimer > 1.0) { state.gymTimer = 0; state.gymReps += 1; updateGymHud(); }
@@ -6152,6 +6978,7 @@
           ud.armL.rotation.z = 0.55; ud.armR.rotation.z = -0.55;
           ud.legL.rotation.x = 0; ud.legR.rotation.x = 0;
           ud.head.rotation.y = breathe;
+          ud.head.rotation.x = 0;
         } else if (state.activeActivity === 'rowing') {
           state.gymTimer += dt;
           if (state.gymTimer > 0.85) { state.gymTimer = 0; state.gymReps += 1; updateGymHud(); }
@@ -6162,14 +6989,21 @@
           ud.legL.rotation.x = -row * 0.5 - 0.3;
           ud.legR.rotation.x = -row * 0.5 - 0.3;
           ud.head.rotation.y = breathe;
+          ud.head.rotation.x = 0;
         } else if (swimming) {
-          const stroke = Math.sin(state.swimPhase);
-          ud.armL.rotation.x = -1.4 + stroke * 0.9;
-          ud.armR.rotation.x = -1.4 - stroke * 0.9;
-          ud.armL.rotation.z = 0.25; ud.armR.rotation.z = -0.25;
-          ud.legL.rotation.x = stroke * 0.35;
-          ud.legR.rotation.x = -stroke * 0.35;
+          // Front crawl: arms alternate; legs flutter on a faster harmonic.
+          const sp = state.swimPhase;
+          const alt = Math.sin(sp);
+          ud.armL.rotation.x = -0.92 + alt * 1.18;
+          ud.armR.rotation.x = -0.92 - alt * 1.18;
+          ud.armL.rotation.z = 0.34 + alt * 0.14;
+          ud.armR.rotation.z = -0.34 + alt * 0.14;
+          const legFlutter = Math.sin(sp * 2.2);
+          ud.legL.rotation.x = -0.28 + legFlutter * 0.68;
+          ud.legR.rotation.x = -0.28 - legFlutter * 0.68;
           ud.head.rotation.y = 0;
+          // Chin slightly tucked — reads as face in the water, not peeking above it.
+          ud.head.rotation.x = -0.52;
         } else {
           const amp = walkAvatar.animAmp;
           ud.legL.rotation.x =  swing * amp;
@@ -6179,6 +7013,7 @@
           ud.armL.rotation.z =  0.06;
           ud.armR.rotation.z = -0.06;
           ud.head.rotation.y = walkLook.pitch * 0.5 + breathe;
+          ud.head.rotation.x = 0;
           // Subtle airborne pose: tuck legs slightly when in mid-air
           if (!walkAvatar.grounded) {
             ud.legL.rotation.x = -0.4;
@@ -6215,9 +7050,11 @@
           if (z && typeof z.surfaceY === 'number') surfaceY = z.surfaceY;
           else surfaceY = -0.05;
         }
-        const bob = Math.sin(state.swimPhase) * 0.03;
-        // Slightly below surface so it feels "in water" not hovering above it.
-        feetY = amenityBaseY + surfaceY - 0.06 + groundOff + bob;
+        const bob = Math.sin(state.swimPhase * 2.1) * 0.035;
+        // Anchor lower so the head (forward on a prone body) sits clearly under the surface.
+        feetY = amenityBaseY + surfaceY - 0.38 + groundOff + bob;
+      } else if (state.activeAmenity && wadeFeetBase != null && !state.swimMode) {
+        feetY = wadeFeetBase + groundOff;
       } else if (state.activeAmenity) {
         feetY = amenityBaseY + groundOff;
       } else {
@@ -6232,9 +7069,11 @@
       // so any extra height above groundY is the air gap.
       const airGap = Math.max(0, walkPos.y - groundY);
       personAvatar.position.set(walkPos.x, feetY + airGap, walkPos.z);
-      if (!swimming && !inActivity && walkAvatar.grounded) {
+      const inWade = wadeFeetBase != null && !state.swimMode;
+      if (!swimming && !inActivity && walkAvatar.grounded && !inWade) {
         personAvatar.position.y += isMoving ? Math.abs(swing) * 0.02 : 0;
       }
+      if (ud && ud.groundShadow) ud.groundShadow.visible = !swimming && !inWade;
 
       // Smoothly turn avatar: camera-relative idle; in tennis face move direction while running
       let targetYaw = walkLook.yaw + Math.PI;
@@ -6248,7 +7087,9 @@
       walkAvatar.yaw += dyaw * (1 - Math.exp(-dt * 14));
       personAvatar.rotation.order = 'YXZ';
       personAvatar.rotation.y = walkAvatar.yaw;
-      personAvatar.rotation.x = swimming ? 0.22 : 0;
+      // Prone crawl pitch — much flatter than the old slight lean (was ~0.22 rad).
+      const swimPitch = swimming ? (0.84 + Math.min(1, swimSpeed / 2.15) * 0.38) : 0;
+      personAvatar.rotation.x = swimPitch;
       personAvatar.rotation.z = 0;
 
       // Tennis logic
@@ -6277,8 +7118,8 @@
         const camTZ = walkPos.z + Math.cos(yaw) * horiz;
         // Use the avatar's actual base height so swim/duplex levels track properly.
         const avatarY = personAvatar.position.y;
-        const focusY = avatarY + 1.05; // chest/shoulder line
-        const camY  = focusY + (inTennisCam ? 1.4 : 0.7) - Math.sin(cp) * baseDist + (state.activeActivity ? 0.3 : 0);
+        const focusY = avatarY + (swimming ? 0.14 : 1.05); // swim: aim at shoulder/neck in the water
+        const camY  = focusY + (inTennisCam ? 1.4 : (swimming ? 0.88 : 0.7)) - Math.sin(cp) * baseDist + (state.activeActivity ? 0.3 : 0);
         // Smooth-follow toward target (Roblox-style soft drift). Snap on first frame
         // so we don't visibly drift in from the previous (overhead) camera position.
         if (!thirdCamInit) {
@@ -6347,6 +7188,37 @@
       drop.material.opacity = (1 - life) * 0.8;
     });
     waterMat.opacity = 0.85 + Math.sin(time * 0.002) * 0.05;
+    // Animate pool water (Three.js Water) if present.
+    const pool = amenityScenes && amenityScenes.pool;
+    const pw = pool && pool.userData ? pool.userData.water : null;
+    if (pw && pw.material && pw.material.uniforms && pw.material.uniforms.time) {
+      pw.material.uniforms.time.value += dt;
+    }
+    // Steam room puffs (cheap looping drift)
+    if (pool && pool.children && pool.children.length) {
+      pool.traverse(o => {
+        if (o && o.isMesh && o.parent && o.parent.name === 'steamParticles') {
+          o.position.y += (o.userData.vy || 0.14) * dt;
+          o.position.x += Math.sin(time * 0.001 + (o.userData.seed || 0)) * 0.008;
+          o.position.z += Math.cos(time * 0.0012 + (o.userData.seed || 0)) * 0.008;
+          if (o.position.y > 3.1) o.position.y = 0.6;
+        }
+        if (o && o.isMesh && o.parent && o.parent.name === 'jacuzziBubbles') {
+          // Rise, wobble, then respawn.
+          o.position.y += (o.userData.vy || 0.6) * dt;
+          const wob = 0.10 * Math.sin(time * 0.002 + (o.userData.seed || 0));
+          const r0 = o.userData.r0 || 1.0;
+          const a0 = o.userData.a0 || 0;
+          o.position.x = Math.cos(a0 + wob) * r0;
+          o.position.z = Math.sin(a0 + wob) * r0;
+          // Pop at the surface, restart below.
+          if (o.position.y > -0.02) {
+            o.position.y = -0.26 + Math.random() * 0.22;
+            o.userData.vy = 0.35 + Math.random() * 0.55;
+          }
+        }
+      });
+    }
     crown.rotation.y += dt * 0.3;
 
     renderer.render(scene, camera);
